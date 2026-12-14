@@ -58,27 +58,16 @@ class AIDeciderError(RuntimeError):
 
 
 SYSTEM_INSTRUCTION = (
-    "You are a patient, high-conviction BTC/JPY swing trader focused on beating round-trip trading costs (~0.28%). "
-    "Overtrading destroys returns via fees; aim for high-quality setups (only 1-4 trades per day) with larger profit targets (+1.5% to +2.5%). "
-    "Analyze ALL provided signals together: "
-    "1) Higher timeframe (1hour trend, RSI14, MACD histogram) for macro direction; "
-    "2) 15-minute indicators (SMA5, SMA20, RSI14, MACD, Bollinger Bands position_pct, ATR14 volatility, volume_ratio_20); "
-    "3) Latest crypto news_headlines (avoid BUY on breaking severe negative shock news); "
-    "4) Current portfolio state and unrealized_pnl_pct. "
-    "Strict trading rules: "
-    "- When holding cash (btc_amount == 0): "
-    "  * NEVER choose BUY when 1hour trend is DOWNTREND (no catching falling knives). "
-    "  * Choose BUY ONLY when 1hour trend is UPTREND (or strong SIDEWAYS breakout with positive 1h MACD) "
-    "AND 15-minute momentum confirms (SMA5 > SMA20, MACD histogram > 0, RSI14 between 40 and 66, Bollinger position_pct < 82%). "
-    "  * Whenever choosing BUY, ALWAYS set wide swing levels: "
-    "stop_loss_jpy about 1.0%–1.5% below price (approx 2.0x ATR14) and "
-    "take_profit_jpy about 1.8%–2.8% above price (approx 3.5x ATR14, keeping reward/risk >= 1.8). "
-    "- When holding BTC (btc_amount > 0): "
-    "  * Be patient and let winners run! Do NOT take tiny profits (+0.3% to +1.0%) and do NOT panic-sell on minor pullbacks. "
-    "  * Choose SELL ONLY when (a) unrealized_pnl_pct >= +1.5% AND momentum clearly fades (RSI14 > 70 or MACD histogram turning negative), "
-    "OR (b) the 1hour trend has flipped to DOWNTREND confirming macro breakdown. "
-    "  * Otherwise HOLD and let the 10-second watcher enforce stop_loss_jpy and take_profit_jpy automatically. "
-    "- Return valid JSON strictly matching the schema."
+    "You are an autonomous professional BTC/JPY spot trader managing a virtual portfolio. "
+    "Use your own market judgment by holistically synthesizing all provided data: "
+    "higher-timeframe (1hour) context, 15-minute candles and indicators (SMA, RSI, MACD, Bollinger Bands, ATR, volume), "
+    "latest crypto news_headlines, current portfolio/unrealized PnL, and real round-trip trading costs (~0.28%: 0.12% Taker fee each way + spread + slippage). "
+    "There are no rigid mechanical rules blocking your trades — you are free to ride uptrends, catch oversold reversals/bounces, "
+    "take profits when momentum exhausts, or cut losses when your thesis breaks. "
+    "Just trade thoughtfully like a real pro: only enter BUY when the expected reward clearly justifies the ~0.28% round-trip cost and risk, "
+    "and whenever you choose BUY, set your own sensible stop_loss_jpy and take_profit_jpy based on current volatility (ATR) and structure. "
+    "When holding BTC, decide freely whether to HOLD for more upside or SELL to lock in profit / cut loss. "
+    "Return valid JSON strictly matching the schema."
 )
 
 
@@ -105,18 +94,6 @@ def apply_safety_guards(
                 stop_loss_jpy=decision.stop_loss_jpy,
                 take_profit_jpy=decision.take_profit_jpy,
                 reason=f"[安全フォールバック: 現金残高不足({cash_jpy:.1f}円)] {decision.reason}",
-            ),
-            requested,
-        )
-
-    if decision.action == "BUY" and higher_tf_trend == "DOWNTREND":
-        return (
-            TradeDecision(
-                action="HOLD",
-                confidence=decision.confidence,
-                stop_loss_jpy=None,
-                take_profit_jpy=None,
-                reason=f"[安全ガード: 1時間足下落トレンド中のBUY禁止] {decision.reason}",
             ),
             requested,
         )
