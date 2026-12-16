@@ -1,11 +1,11 @@
 {
-  "cash_jpy": 48617.5915,
-  "btc_amount": 0.0,
-  "avg_entry_price_jpy": 0.0,
-  "last_stop_loss_jpy": null,
-  "last_take_profit_jpy": null,
-  "peak_bid_jpy": null,
-  "last_buy_at": "2026-12-16T07:44:17.156960+09:00",
+  "cash_jpy": 0.0,
+  "btc_amount": 0.00698199,
+  "avg_entry_price_jpy": 6963290.66,
+  "last_stop_loss_jpy": 6840000.0,
+  "last_take_profit_jpy": 7120000.0,
+  "peak_bid_jpy": 6948066.0,
+  "last_buy_at": "2026-12-17T00:44:11.372886+09:00",
   "last_sell_at": "2026-12-16T18:23:58.198735+09:00",
-  "updated_at": "2026-12-17T00:26:21.253409+09:00"
+  "updated_at": "2026-12-17T00:44:11.372907+09:00"
 }
