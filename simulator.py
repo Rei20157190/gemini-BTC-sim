@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import config
-from ai_decider import TradeDecision, decide_trade, decide_trade_ensemble, decide_trade_mock
+from ai_decider import (
+    TradeDecision,
+    decide_trade_ensemble,
+    decide_trade_mock,
+    screen_with_decision_api,
+)
 from market_data import fetch_market_snapshot, fetch_ticker
 
 JST = timezone(timedelta(hours=9))
@@ -364,8 +369,9 @@ def run_cycle(
     logger: logging.Logger,
     mock_ai: bool = False,
     trigger_note: str = "SCHEDULED",
+    log_hold_to_csv: bool = True,
 ) -> dict[str, Any]:
-    """Run one complete cycle: fetch data -> AI decision -> virtual execution -> persist."""
+    """Run one complete cycle: fetch data -> Decision 2 screen (+ 3-AI ensemble on BUY/SELL) -> execute -> persist."""
     state = load_state()
     snapshot = fetch_market_snapshot(pair=config.PAIR, candle_type=config.CANDLE_TYPE)
     ticker = snapshot["ticker"]
@@ -373,22 +379,22 @@ def run_cycle(
     ask_price_jpy = float(ticker["sell"])
     bid_price_jpy = float(ticker["buy"])
 
+    escalated = False
     if mock_ai:
         decision, requested_action = decide_trade_mock(snapshot, state)
     else:
         is_alert = trigger_note.startswith("ALERT")
         if is_alert:
+            escalated = True
             decision, requested_action = decide_trade_ensemble(snapshot, state)
         else:
-            decision, requested_action = decide_trade(
-                snapshot,
-                state,
-                model=config.GEMINI_ROUTINE_MODEL,
-            )
+            decision, requested_action = screen_with_decision_api(snapshot, state)
             if decision.action in ("BUY", "SELL"):
+                escalated = True
                 logger.info(
-                    "Routine model proposed %s -> convening 3-AI ensemble vote...",
+                    "Decision API signaled %s (%s) -> convening 3-AI ensemble vote...",
                     decision.action,
+                    decision.reason,
                 )
                 decision, requested_action = decide_trade_ensemble(snapshot, state)
 
@@ -404,7 +410,9 @@ def run_cycle(
     )
 
     save_state(state)
-    append_trade_log(log_row)
+    should_log_csv = log_hold_to_csv or escalated or log_row["action"] in ("BUY", "SELL")
+    if should_log_csv:
+        append_trade_log(log_row)
     append_price_log(price_jpy, state, event=f"AI_{log_row['action']}_{trigger_note}", bid_price_jpy=bid_price_jpy)
 
     logger.info(
@@ -435,6 +443,7 @@ def run_watch_loop(
     """Watch BTC/JPY price frequently while executing auto SL/TP and AI trades."""
     start_monotonic = time.monotonic()
     last_ai_monotonic = -1e9
+    last_hold_csv_monotonic = -1e9
     last_ai_price: float | None = None
 
     logger.info(
@@ -455,8 +464,16 @@ def run_watch_loop(
                 time_for_ai = (now_mono - last_ai_monotonic) >= ai_interval
 
                 if time_for_ai or last_ai_price is None:
-                    row = run_cycle(logger, mock_ai=mock_ai, trigger_note="PERIODIC")
+                    log_hold = (now_mono - last_hold_csv_monotonic) >= config.HOLD_LOG_INTERVAL_SECONDS
+                    row = run_cycle(
+                        logger,
+                        mock_ai=mock_ai,
+                        trigger_note="PERIODIC",
+                        log_hold_to_csv=log_hold,
+                    )
                     last_ai_monotonic = time.monotonic()
+                    if log_hold:
+                        last_hold_csv_monotonic = last_ai_monotonic
                     last_ai_price = float(row["price_jpy"])
                 else:
                     ticker = fetch_ticker(pair=config.PAIR)

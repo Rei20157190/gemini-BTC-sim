@@ -335,6 +335,121 @@ def decide_trade_ensemble(
     )
 
 
+def screen_with_decision_api(
+    market_snapshot: dict[str, Any],
+    portfolio_state: dict[str, Any],
+    api_key: str = config.GEMINI_API_KEY,
+    decision_models: list[str] | None = None,
+    threshold: float = config.GEMINI_DECISION_THRESHOLD,
+) -> tuple[TradeDecision, str]:
+    """Ultra-fast (~150ms, 0 output tokens) screening via Gemini Decisions API.
+
+    Tries `gemini-decision-2` -> `gemini-decision-1`; falls back to routine LLM if unavailable.
+    """
+    if not api_key:
+        raise AIDeciderError(
+            "GEMINI_API_KEY が設定されていません。環境変数または .env に設定してください。"
+        )
+
+    models_to_try = decision_models or config.GEMINI_DECISION_MODELS
+    prompt = _build_prompt(market_snapshot, portfolio_state)
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+
+    questions = {
+        "action": {
+            "type": "choice",
+            "instructions": (
+                "As an autonomous professional BTC/JPY spot trader, pick the best action right now "
+                "given the 1h trend, 15m indicators, news, portfolio state, and ~0.28% round-trip cost."
+            ),
+            "criteria": {
+                "BUY": (
+                    "Holding JPY cash (btc_amount == 0) and current momentum or reversal setup offers "
+                    "clear upside reward justifying ~0.28% round-trip cost."
+                ),
+                "SELL": (
+                    "Holding BTC (btc_amount > 0) and it is the right moment to lock in profit or cut loss."
+                ),
+                "HOLD": (
+                    "Wait and do nothing (unclear setup, unfavorable risk/reward, or current position is fine)."
+                ),
+            },
+        },
+        "good_risk_reward": {
+            "type": "noul",
+            "instructions": (
+                "Does executing a BUY or SELL right now have a favorable risk/reward ratio after ~0.28% round-trip cost?"
+            ),
+        },
+    }
+
+    last_exc: Exception | None = None
+    for candidate in models_to_try:
+        try:
+            result = client.decisions.create(
+                model=candidate,
+                input=prompt,
+                questions=questions,
+            )
+            answers = getattr(result, "answers", None) or {}
+            act_ans = answers.get("action")
+            rr_ans = answers.get("good_risk_reward")
+            if act_ans is None:
+                raise AIDeciderError(f"Empty action answer from {candidate}")
+
+            probs = getattr(act_ans, "probabilities", None) or {}
+            p_buy = float(probs.get("BUY", 0.0))
+            p_sell = float(probs.get("SELL", 0.0))
+            p_hold = float(probs.get("HOLD", 0.0))
+            p_rr = float(getattr(rr_ans, "noul", 0.5)) if rr_ans is not None else 0.5
+
+            cash_jpy = float(portfolio_state["cash_jpy"])
+            btc_amount = float(portfolio_state["btc_amount"])
+
+            chosen: Literal["BUY", "SELL", "HOLD"] = "HOLD"
+            conf = p_hold
+            if btc_amount <= 1e-10 and cash_jpy >= config.MIN_TRADE_JPY and p_buy >= threshold and p_rr >= 0.50:
+                chosen = "BUY"
+                conf = p_buy
+            elif btc_amount > 1e-10 and p_sell >= threshold:
+                chosen = "SELL"
+                conf = p_sell
+
+            reason = (
+                f"[{candidate}] 確率判定 BUY:{p_buy*100:.0f}% / SELL:{p_sell*100:.0f}% / "
+                f"HOLD:{p_hold*100:.0f}% (RR:{p_rr*100:.0f}%)"
+            )
+            decision = TradeDecision(
+                action=chosen,
+                confidence=round(min(max(conf, 0.0), 1.0), 3),
+                stop_loss_jpy=None,
+                take_profit_jpy=None,
+                reason=reason,
+            )
+            higher_tf_trend = (market_snapshot.get("higher_timeframe") or {}).get("trend")
+            return apply_safety_guards(
+                decision=decision,
+                cash_jpy=cash_jpy,
+                btc_amount=btc_amount,
+                higher_tf_trend=higher_tf_trend,
+            )
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Decision model %s failed (%s); trying next...", candidate, str(exc)[:140])
+
+    logger.warning(
+        "All Decision API models failed (%s); falling back to routine text model %s.",
+        str(last_exc)[:140],
+        config.GEMINI_ROUTINE_MODEL,
+    )
+    return decide_trade(
+        market_snapshot,
+        portfolio_state,
+        api_key=api_key,
+        model=config.GEMINI_ROUTINE_MODEL,
+    )
+
+
 def decide_trade_mock(
     market_snapshot: dict[str, Any],
     portfolio_state: dict[str, Any],

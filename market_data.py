@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -17,6 +18,12 @@ NEWS_RSS_URLS = [
     "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "https://cointelegraph.com/rss/tag/bitcoin",
 ]
+
+# Lightweight in-memory caches so 30-second screening stays fast and gentle on external APIs
+_HIGHER_TF_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_NEWS_CACHE: tuple[float, list[dict[str, str]]] = (0.0, [])
+HIGHER_TF_CACHE_TTL_SEC = 300.0
+NEWS_CACHE_TTL_SEC = 600.0
 
 
 class MarketDataError(RuntimeError):
@@ -217,11 +224,16 @@ def calculate_atr(candles: list[dict[str, Any]], period: int = 14) -> dict[str, 
 
 
 def fetch_higher_timeframe_summary(pair: str = config.PAIR) -> dict[str, Any] | None:
-    """Fetch 1-hour candlesticks to determine the broader market trend."""
+    """Fetch 1-hour candlesticks to determine the broader market trend (5-min cached)."""
+    now = time.monotonic()
+    cached = _HIGHER_TF_CACHE.get(pair)
+    if cached and (now - cached[0]) < HIGHER_TF_CACHE_TTL_SEC:
+        return cached[1]
+
     try:
         candles_1h = fetch_candlesticks(pair=pair, candle_type="1hour", days_back=2)
     except MarketDataError:
-        return None
+        return cached[1] if cached else None
 
     closes = [c["close"] for c in candles_1h]
     sma_5 = calculate_sma(closes, 5)
@@ -237,7 +249,7 @@ def fetch_higher_timeframe_summary(pair: str = config.PAIR) -> dict[str, Any] | 
         elif diff_pct <= -0.15:
             trend = "DOWNTREND"
 
-    return {
+    result = {
         "candle_type": "1hour",
         "trend": trend,
         "sma_5": sma_5,
@@ -245,10 +257,17 @@ def fetch_higher_timeframe_summary(pair: str = config.PAIR) -> dict[str, Any] | 
         "rsi_14": rsi_14,
         "macd_histogram": macd["histogram"] if macd else None,
     }
+    _HIGHER_TF_CACHE[pair] = (now, result)
+    return result
 
 
 def fetch_crypto_news_headlines(limit: int = 5) -> list[dict[str, str]]:
-    """Fetch latest BTC/crypto news headlines from public RSS feeds (best-effort)."""
+    """Fetch latest BTC/crypto news headlines from public RSS feeds (10-min cached)."""
+    global _NEWS_CACHE
+    now = time.monotonic()
+    if _NEWS_CACHE[1] and (now - _NEWS_CACHE[0]) < NEWS_CACHE_TTL_SEC:
+        return _NEWS_CACHE[1][:limit]
+
     headlines: list[dict[str, str]] = []
     seen_titles: set[str] = set()
 
@@ -276,6 +295,8 @@ def fetch_crypto_news_headlines(limit: int = 5) -> list[dict[str, str]]:
         except Exception:
             continue
 
+    if headlines:
+        _NEWS_CACHE = (now, headlines)
     return headlines
 
 

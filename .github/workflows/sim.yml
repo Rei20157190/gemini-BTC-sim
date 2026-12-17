@@ -48,6 +48,8 @@ jobs:
       - name: Watch price and trade
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_DECISION_MODELS: 'gemini-decision-2,gemini-decision-1'
+          GEMINI_DECISION_THRESHOLD: '0.60'
           GEMINI_ROUTINE_MODEL: 'gemini-3.5-flash-lite'
           GEMINI_ENSEMBLE_MODELS: 'gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite'
           GEMINI_ENSEMBLE_MIN_VOTES: '2'
@@ -58,7 +60,7 @@ jobs:
         run: |
           python simulator.py --watch \
             --watch-interval "$WATCH_SEC" \
-            --interval 300 \
+            --interval 30 \
             --trigger-pct 0.35 \
             --duration-minutes "$DURATION_MIN"
 
