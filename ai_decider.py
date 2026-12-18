@@ -40,9 +40,15 @@ class TradeDecision(BaseModel):
         le=1.0,
         description="Confidence score between 0.0 and 1.0.",
     )
+    size_pct: float = Field(
+        default=0.5,
+        ge=0.2,
+        le=1.0,
+        description="Fraction of available JPY cash (for BUY) or held BTC (for SELL) to trade (0.2 to 1.0).",
+    )
     stop_loss_jpy: Optional[float] = Field(
         default=None,
-        description="Optional suggested stop-loss price in JPY.",
+        description="Crash-protection emergency stop-loss price in JPY (~4%-5% below entry).",
     )
     take_profit_jpy: Optional[float] = Field(
         default=None,
@@ -58,15 +64,19 @@ class AIDeciderError(RuntimeError):
 
 
 SYSTEM_INSTRUCTION = (
-    "You are an autonomous professional BTC/JPY spot trader managing a virtual portfolio. "
+    "You are an autonomous professional BTC/JPY spot trader with a medium-to-long-term perspective. "
     "Use your own market judgment by holistically synthesizing all provided data: "
     "higher-timeframe (1hour) context, 15-minute candles and indicators (SMA, RSI, MACD, Bollinger Bands, ATR, volume), "
-    "latest crypto news_headlines, current portfolio/unrealized PnL, and real round-trip trading costs (~0.28%: 0.12% Taker fee each way + spread + slippage). "
-    "There are no rigid mechanical rules blocking your trades — you are free to ride uptrends, catch oversold reversals/bounces, "
-    "take profits when momentum exhausts, or cut losses when your thesis breaks. "
-    "Just trade thoughtfully like a real pro: only enter BUY when the expected reward clearly justifies the ~0.28% round-trip cost and risk, "
-    "and whenever you choose BUY, set your own sensible stop_loss_jpy and take_profit_jpy based on current volatility (ATR) and structure. "
-    "When holding BTC, decide freely whether to HOLD for more upside or SELL to lock in profit / cut loss. "
+    "latest crypto news_headlines, current portfolio/unrealized PnL, and real round-trip trading costs (~0.28%). "
+    "Core principles: "
+    "1) PARTIAL SIZING (size_pct 0.2 to 1.0): You do NOT have to buy or sell 100% at once! "
+    "   - On initial BUY, prefer starting with 40%–50% of available cash (size_pct: 0.4–0.5) so reserve JPY remains for dip-buying (averaging down) if price pulls back. "
+    "   - If already holding BTC and remaining JPY cash >= 500, you may BUY again on a strong dip/rebound to lower average entry price. "
+    "   - On SELL in profit, consider partial profit-taking (size_pct: 0.5) to lock in gains while letting the remaining position ride higher! "
+    "2) NO SHALLOW STOP-LOSSES: Spot BTC has no liquidation risk and normally fluctuates 1%–2%. "
+    "   - Do NOT sell at a loss on shallow -1% to -2.5% pullbacks; hold patiently or average down instead. "
+    "   - Set stop_loss_jpy ONLY as a deep crash-protection line (about 4%–5% below entry) to protect against genuine crashes. "
+    "   - Set take_profit_jpy at a meaningful target (+1.5% to +3.0% above entry). "
     "Return valid JSON strictly matching the schema."
 )
 
@@ -182,7 +192,7 @@ def _call_model_with_fallback(
             "response_mime_type": "application/json",
             "response_schema": TradeDecision,
         }
-        if not candidate.startswith("gemini-4"):
+        if not candidate.startswith(("gemini-4", "gemini-helium")):
             gen_config_kwargs["temperature"] = 0.2
 
         try:
@@ -309,6 +319,7 @@ def decide_trade_ensemble(
         matching = [dec for _, _, dec in votes]
 
     avg_conf = round(sum(d.confidence for d in matching) / len(matching), 3)
+    med_size = round(statistics.median([d.size_pct for d in matching]), 2)
     sl_vals = [d.stop_loss_jpy for d in matching if d.stop_loss_jpy is not None]
     tp_vals = [d.take_profit_jpy for d in matching if d.take_profit_jpy is not None]
     med_sl = round(statistics.median(sl_vals), 0) if sl_vals else None
@@ -316,11 +327,13 @@ def decide_trade_ensemble(
 
     vote_summary = ", ".join(f"{_short_model_name(used)}:{dec.action}" for _, used, dec in votes)
     lead_reason = max(matching, key=lambda d: d.confidence).reason
-    reason = f"[合議 {action_counts[final_action]}/{len(votes)} {final_action} ({vote_summary})] {lead_reason}"
+    size_tag = f" {int(med_size*100)}%" if final_action in ("BUY", "SELL") else ""
+    reason = f"[合議 {action_counts[final_action]}/{len(votes)} {final_action}{size_tag} ({vote_summary})] {lead_reason}"
 
     aggregated = TradeDecision(
         action=final_action,
         confidence=avg_conf,
+        size_pct=med_size,
         stop_loss_jpy=med_sl,
         take_profit_jpy=med_tp,
         reason=reason,
@@ -364,14 +377,15 @@ def screen_with_decision_api(
             ),
             "criteria": {
                 "BUY": (
-                    "Holding JPY cash (btc_amount == 0) and current momentum or reversal setup offers "
-                    "clear upside reward justifying ~0.28% round-trip cost."
+                    "Available JPY cash >= 500 and current momentum or dip/reversal setup offers "
+                    "clear upside reward justifying ~0.28% round-trip cost (initial entry or averaging down)."
                 ),
                 "SELL": (
-                    "Holding BTC (btc_amount > 0) and it is the right moment to lock in profit or cut loss."
+                    "Holding BTC (btc_amount > 0) and it is a good moment to take partial/full profit "
+                    "or exit a severe crash (do NOT sell on minor -1% to -2% pullbacks)."
                 ),
                 "HOLD": (
-                    "Wait and do nothing (unclear setup, unfavorable risk/reward, or current position is fine)."
+                    "Wait and do nothing (unclear setup, minor pullback, or current position is fine)."
                 ),
             },
         },
@@ -408,7 +422,7 @@ def screen_with_decision_api(
 
             chosen: Literal["BUY", "SELL", "HOLD"] = "HOLD"
             conf = p_hold
-            if btc_amount <= 1e-10 and cash_jpy >= config.MIN_TRADE_JPY and p_buy >= threshold and p_rr >= 0.50:
+            if cash_jpy >= config.MIN_TRADE_JPY and p_buy >= threshold and p_rr >= 0.50:
                 chosen = "BUY"
                 conf = p_buy
             elif btc_amount > 1e-10 and p_sell >= threshold:

@@ -20,11 +20,12 @@ PRICE_TRIGGER_PCT: float = float(os.getenv("PRICE_TRIGGER_PCT", "0.35"))
 HOLD_LOG_INTERVAL_SECONDS: int = int(os.getenv("HOLD_LOG_INTERVAL_SECONDS", "300"))
 REENTRY_COOLDOWN_SECONDS: int = int(os.getenv("REENTRY_COOLDOWN_SECONDS", "900"))
 MIN_HOLD_SECONDS: int = int(os.getenv("MIN_HOLD_SECONDS", "600"))
-TRAILING_ACTIVATE_PCT: float = float(os.getenv("TRAILING_ACTIVATE_PCT", "0.8"))
-TRAILING_STOP_PCT: float = float(os.getenv("TRAILING_STOP_PCT", "0.6"))
+EMERGENCY_STOP_LOSS_PCT: float = float(os.getenv("EMERGENCY_STOP_LOSS_PCT", "4.0"))
+TRAILING_ACTIVATE_PCT: float = float(os.getenv("TRAILING_ACTIVATE_PCT", "1.0"))
+TRAILING_STOP_PCT: float = float(os.getenv("TRAILING_STOP_PCT", "0.8"))
 FEE_RATE: float = float(os.getenv("FEE_RATE", "0.0012"))  # bitbank Taker 0.12%
 SLIPPAGE_RATE: float = float(os.getenv("SLIPPAGE_RATE", "0.0002"))  # 0.02% slippage
-MIN_TRADE_JPY: float = float(os.getenv("MIN_TRADE_JPY", "100"))
+MIN_TRADE_JPY: float = float(os.getenv("MIN_TRADE_JPY", "500"))
 DEFAULT_RUN_HOURS: float = float(os.getenv("DEFAULT_RUN_HOURS", "24"))
 
 # bitbank public API settings
@@ -35,7 +36,7 @@ HTTP_TIMEOUT_SECONDS: int = int(os.getenv("HTTP_TIMEOUT_SECONDS", "15"))
 
 # Gemini API settings (never hardcode API keys)
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-helium")
 GEMINI_DECISION_MODELS: list[str] = [
     m.strip()
     for m in os.getenv(
@@ -50,7 +51,7 @@ GEMINI_ENSEMBLE_MODELS: list[str] = [
     m.strip()
     for m in os.getenv(
         "GEMINI_ENSEMBLE_MODELS",
-        "gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite",
+        "gemini-helium,gemini-3.6-flash,gemini-3.5-flash-lite",
     ).split(",")
     if m.strip()
 ]
@@ -59,7 +60,7 @@ GEMINI_FALLBACK_MODELS: list[str] = [
     m.strip()
     for m in os.getenv(
         "GEMINI_FALLBACK_MODELS",
-        "gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite",
+        "gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite",
     ).split(",")
     if m.strip()
 ]

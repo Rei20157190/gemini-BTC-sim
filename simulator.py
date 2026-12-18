@@ -199,7 +199,11 @@ def execute_decision(
 
     if executed_action == "BUY" and cash_jpy >= config.MIN_TRADE_JPY and ask_px > 0:
         exec_price = ask_px * (1.0 + slippage_rate)
-        spend_jpy = cash_jpy
+        size_frac = min(max(float(getattr(decision, "size_pct", 0.5)), 0.2), 1.0)
+        spend_jpy = cash_jpy * size_frac
+        # If remaining cash would be too small to trade later, use all available cash
+        if (cash_jpy - spend_jpy) < config.MIN_TRADE_JPY:
+            spend_jpy = cash_jpy
         fee_jpy = spend_jpy * fee_rate
         net_jpy = max(0.0, spend_jpy - fee_jpy)
         btc_qty = net_jpy / exec_price
@@ -209,25 +213,47 @@ def execute_decision(
         avg_entry = total_cost / new_btc_amount if new_btc_amount > 0 else 0.0
 
         btc_amount = new_btc_amount
-        cash_jpy = 0.0
-        state["last_stop_loss_jpy"] = decision.stop_loss_jpy
+        cash_jpy = max(0.0, cash_jpy - spend_jpy)
+
+        # Enforce deep crash-protection SL (~4% below avg entry) so shallow -1% pullbacks never shake us out
+        max_sl = round(avg_entry * (1.0 - config.EMERGENCY_STOP_LOSS_PCT / 100.0), 0)
+        proposed_sl = decision.stop_loss_jpy
+        state["last_stop_loss_jpy"] = min(float(proposed_sl), max_sl) if proposed_sl is not None else max_sl
         state["last_take_profit_jpy"] = decision.take_profit_jpy
-        state["peak_bid_jpy"] = round(bid_px, 2)
+        prev_peak = float(state.get("peak_bid_jpy") or 0.0)
+        state["peak_bid_jpy"] = round(max(prev_peak, bid_px), 2)
         state["last_buy_at"] = datetime.now(JST).isoformat()
 
     elif executed_action == "SELL" and btc_amount > 1e-10 and bid_px > 0:
         exec_price = bid_px * (1.0 - slippage_rate)
-        btc_qty = btc_amount
+        size_frac = min(max(float(getattr(decision, "size_pct", 1.0)), 0.2), 1.0)
+        btc_qty = btc_amount * size_frac
+        remaining_btc = btc_amount - btc_qty
+        # Avoid leaving unusable tiny dust BTC
+        if (remaining_btc * bid_px) < config.MIN_TRADE_JPY:
+            btc_qty = btc_amount
+            remaining_btc = 0.0
+
         gross_jpy = btc_qty * exec_price
         fee_jpy = gross_jpy * fee_rate
         net_jpy = max(0.0, gross_jpy - fee_jpy)
 
         cash_jpy += net_jpy
-        btc_amount = 0.0
-        avg_entry = 0.0
-        state["last_stop_loss_jpy"] = None
-        state["last_take_profit_jpy"] = None
-        state["peak_bid_jpy"] = None
+        btc_amount = remaining_btc
+        if btc_amount <= 1e-10:
+            btc_amount = 0.0
+            avg_entry = 0.0
+            state["last_stop_loss_jpy"] = None
+            state["last_take_profit_jpy"] = None
+            state["peak_bid_jpy"] = None
+        else:
+            # Partial profit lock: clear TP and protect remaining BTC at breakeven+fees if profitable
+            state["last_take_profit_jpy"] = None
+            if avg_entry > 0 and bid_px > avg_entry * 1.004:
+                be_sl = round(avg_entry * 1.003, 0)
+                cur_sl = state.get("last_stop_loss_jpy")
+                if cur_sl is None or be_sl > float(cur_sl):
+                    state["last_stop_loss_jpy"] = be_sl
         state["last_sell_at"] = datetime.now(JST).isoformat()
 
     else:
@@ -322,12 +348,15 @@ def check_stop_or_take_profit(
 
     trigger_reason: str | None = None
     event_tag = "WATCH"
+    sell_size_pct = 1.0
     if stop_loss is not None and bid_px <= float(stop_loss):
-        trigger_reason = f"[自動損切り] 売気配({bid_px:.0f}円) <= 損切りライン({float(stop_loss):.0f}円)"
+        trigger_reason = f"[緊急自動損切り] 売気配({bid_px:.0f}円) <= 損切りライン({float(stop_loss):.0f}円)"
         event_tag = "AUTO_STOP_LOSS"
+        sell_size_pct = 1.0
     elif take_profit is not None and bid_px >= float(take_profit):
-        trigger_reason = f"[自動利確] 売気配({bid_px:.0f}円) >= 利確ライン({float(take_profit):.0f}円)"
+        trigger_reason = f"[自動部分利確 50%] 売気配({bid_px:.0f}円) >= 利確ライン({float(take_profit):.0f}円)"
         event_tag = "AUTO_TAKE_PROFIT"
+        sell_size_pct = 0.5
 
     if trigger_reason is None:
         return None
@@ -335,6 +364,7 @@ def check_stop_or_take_profit(
     decision = TradeDecision(
         action="SELL",
         confidence=1.0,
+        size_pct=sell_size_pct,
         stop_loss_jpy=None,
         take_profit_jpy=None,
         reason=trigger_reason,
