@@ -248,16 +248,17 @@ def build_dashboard_markdown(
 
     lines.extend(
         [
-            "### 🧾 直近の Gemini 売買判定ログ（最新15件）",
+            "### 🧾 直近の売買履歴（BUY / SELL のみ・最新15件）",
             "",
             "| 時刻 (JST) | 判定 | 価格 (円) | 手数料 (円) | 総評価額 (円) | 信頼度 | 理由 |",
             "| :--- | :---: | ---: | ---: | ---: | ---: | :--- |",
         ]
     )
 
-    recent_trades = list(reversed(trades[-15:]))
+    executed_trades = [t for t in trades if (t.get("action") or "").upper() in ("BUY", "SELL")]
+    recent_trades = list(reversed(executed_trades[-15:]))
     if not recent_trades:
-        lines.append("| - | - | - | - | - | - | まだ履歴がありません |")
+        lines.append("| - | - | - | - | - | - | まだ売買（BUY/SELL）の履歴がありません |")
     else:
         for t in recent_trades:
             dt = _parse_iso(t.get("timestamp", ""))
